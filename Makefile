@@ -15,13 +15,14 @@ TEST_SAN_BIN := $(BUILD_DIR)/test_core_san
 TEST_P2_BIN := $(BUILD_DIR)/test_phase2
 TEST_P2_SAN_BIN := $(BUILD_DIR)/test_phase2_san
 TEST_CONF_BIN := $(BUILD_DIR)/test_conformance_san
+TEST_FUZZ_BIN := $(BUILD_DIR)/test_fuzz_diff_san
 CLI_SAN_BIN := $(BUILD_DIR)/fj_san
 BENCH_DATA_DIR ?= bench/data
 BENCH_PRESET ?= default
 
 # fastjson core sources
 FJ_SRCS := src/fastjson.c src/fastjson_path.c src/fastjson_io.c
-FJ_HDRS := include/fastjson.h include/fastjson_path.h include/fastjson_io.h src/fastjson_core_impl.h src/fastjson_num_impl.h
+FJ_HDRS := include/fastjson.h include/fastjson_path.h include/fastjson_io.h src/fastjson_core_impl.h src/fastjson_num_impl.h src/fastjson_pow5_tab.h
 FJ_OBJS := $(LIB_BUILD_DIR)/fastjson.o $(LIB_BUILD_DIR)/fastjson_path.o $(LIB_BUILD_DIR)/fastjson_io.o
 
 # Auto-detect comparison libraries
@@ -76,7 +77,7 @@ ifeq ($(HAS_NLOHMANN),1)
   BENCH_OBJS    += $(BENCH_BUILD_DIR)/adapter_nlohmann.o
 endif
 
-.PHONY: all lib help test test-san test-conformance test-cli bench-deps bench-data bench-data-quick bench-build bench bench-quick clean
+.PHONY: all lib help test test-san test-conformance test-cli test-fuzz bench-deps bench-data bench-data-quick bench-build bench bench-quick clean
 
 all: lib $(CLI_BIN)
 
@@ -89,6 +90,7 @@ help:
 	@echo "  make test-san          - Build and run unit tests with ASan + UBSan"
 	@echo "  make test-conformance  - Run nst/JSONTestSuite RFC 8259 conformance (ASan+UBSan)"
 	@echo "  make test-cli          - Build and run fj CLI regression tests (ASan+UBSan)"
+	@echo "  make test-fuzz         - Run yyjson differential fuzzer (100k cases, ASan+UBSan)"
 	@echo "  make bench-deps        - Fetch vendored comparison libraries (yyjson, rapidjson)"
 	@echo "  make bench-data        - Generate default benchmark datasets"
 	@echo "  make bench-data-quick  - Generate quick/small benchmark datasets"
@@ -142,6 +144,12 @@ test-cli: $(FJ_SRCS) $(FJ_HDRS) cli/fj_main.c tests/test_cli.py | $(BUILD_DIR)
 	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-Iinclude cli/fj_main.c $(FJ_SRCS) -lm -o $(CLI_SAN_BIN)
 	python3 tests/test_cli.py --bin $(CLI_SAN_BIN)
+
+test-fuzz: $(FJ_SRCS) $(FJ_HDRS) tests/test_fuzz_diff.c bench/third_party/yyjson/yyjson.c | $(BUILD_DIR)
+	$(CC) -O2 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-Iinclude -Ibench/third_party/yyjson tests/test_fuzz_diff.c $(FJ_SRCS) \
+		bench/third_party/yyjson/yyjson.c -lm -o $(TEST_FUZZ_BIN)
+	./$(TEST_FUZZ_BIN) $(FUZZ_ITERS)
 
 bench-deps:
 	@bash bench/fetch_deps.sh

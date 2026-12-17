@@ -104,18 +104,36 @@ static const uint8_t FJ_CHAR_CLASS[256] = {
     ['t']  = FJ_CC_VALID_ESC,
 };
 
-static const int8_t FJ_HEX_LUT[256] = {
-    ['0'] = 0,  ['1'] = 1,  ['2'] = 2,  ['3'] = 3,  ['4'] = 4,
-    ['5'] = 5,  ['6'] = 6,  ['7'] = 7,  ['8'] = 8,  ['9'] = 9,
-    ['A'] = 10, ['B'] = 11, ['C'] = 12, ['D'] = 13, ['E'] = 14, ['F'] = 15,
-    ['a'] = 10, ['b'] = 11, ['c'] = 12, ['d'] = 13, ['e'] = 14, ['f'] = 15,
+// Single-table hex decoder: 0..15 for valid hex digits, -1 for invalid
+static const int8_t FJ_HEX_VAL[256] = {
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+     0, 1, 2, 3, 4, 5, 6, 7, 8, 9,-1,-1,-1,-1,-1,-1,
+    -1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
 };
 
-static const uint8_t FJ_IS_HEX[256] = {
-    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1,
-    ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
-    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1,
-    ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1,
+// Direct 1-byte escape lookup table (0 = not a 1-byte escape)
+static const uint8_t FJ_ESC_MAP[256] = {
+    ['"']  = '"',
+    ['\\'] = '\\',
+    ['/']  = '/',
+    ['b']  = '\b',
+    ['f']  = '\f',
+    ['n']  = '\n',
+    ['r']  = '\r',
+    ['t']  = '\t',
 };
 
 static inline fj_status fj_fail(fj_scanner* s, fj_status err, const char* pos) {
@@ -125,17 +143,17 @@ static inline fj_status fj_fail(fj_scanner* s, fj_status err, const char* pos) {
 }
 
 static inline bool fj_parse_hex4(const char* p, uint32_t* out_cp) {
-    unsigned char c0 = (unsigned char)p[0];
-    unsigned char c1 = (unsigned char)p[1];
-    unsigned char c2 = (unsigned char)p[2];
-    unsigned char c3 = (unsigned char)p[3];
-    if (fj_unlikely(!(FJ_IS_HEX[c0] & FJ_IS_HEX[c1] & FJ_IS_HEX[c2] & FJ_IS_HEX[c3]))) {
+    int8_t h0 = FJ_HEX_VAL[(unsigned char)p[0]];
+    int8_t h1 = FJ_HEX_VAL[(unsigned char)p[1]];
+    int8_t h2 = FJ_HEX_VAL[(unsigned char)p[2]];
+    int8_t h3 = FJ_HEX_VAL[(unsigned char)p[3]];
+    if (fj_unlikely((h0 | h1 | h2 | h3) < 0)) {
         return false;
     }
-    *out_cp = ((uint32_t)FJ_HEX_LUT[c0] << 12) |
-              ((uint32_t)FJ_HEX_LUT[c1] << 8)  |
-              ((uint32_t)FJ_HEX_LUT[c2] << 4)  |
-              ((uint32_t)FJ_HEX_LUT[c3]);
+    *out_cp = ((uint32_t)h0 << 12) |
+              ((uint32_t)h1 << 8)  |
+              ((uint32_t)h2 << 4)  |
+              ((uint32_t)h3);
     return true;
 }
 
@@ -280,42 +298,36 @@ static fj_noinline fj_status fj_unescape_range(const char* src, size_t len, char
         }
         if (fj_unlikely(p >= end)) return FJ_ERR_INVALID_ESCAPE;
 
-        char esc = *p++;
-        switch (esc) {
-            case '"':  *w++ = '"';  break;
-            case '\\': *w++ = '\\'; break;
-            case '/':  *w++ = '/';  break;
-            case 'b':  *w++ = '\b'; break;
-            case 'f':  *w++ = '\f'; break;
-            case 'n':  *w++ = '\n'; break;
-            case 'r':  *w++ = '\r'; break;
-            case 't':  *w++ = '\t'; break;
-            case 'u': {
-                uint32_t cp1 = 0;
-                if (fj_unlikely(p + 4 > end || !fj_parse_hex4(p, &cp1))) {
-                    return FJ_ERR_INVALID_ESCAPE;
-                }
-                p += 4;
-                if (cp1 >= 0xD800 && cp1 <= 0xDBFF) {
-                    uint32_t cp2 = 0;
-                    if (fj_unlikely(p + 6 > end || p[0] != '\\' || p[1] != 'u' ||
-                                    !fj_parse_hex4(p + 2, &cp2) ||
-                                    cp2 < 0xDC00 || cp2 > 0xDFFF)) {
-                        return FJ_ERR_INVALID_ESCAPE;
-                    }
-                    p += 6;
-                    uint32_t cp = 0x10000u + (((cp1 - 0xD800u) << 10) | (cp2 - 0xDC00u));
-                    w += fj_encode_utf8(cp, w);
-                } else if (fj_unlikely(cp1 >= 0xDC00 && cp1 <= 0xDFFF)) {
-                    return FJ_ERR_INVALID_ESCAPE;
-                } else {
-                    w += fj_encode_utf8(cp1, w);
-                }
-                break;
-            }
-            default:
-                return FJ_ERR_INVALID_ESCAPE;
+        unsigned char esc = (unsigned char)*p++;
+        uint8_t mapped = FJ_ESC_MAP[esc];
+        if (fj_likely(mapped != 0)) {
+            *w++ = (char)mapped;
+            continue;
         }
+        if (fj_likely(esc == 'u')) {
+            uint32_t cp1 = 0;
+            if (fj_unlikely(p + 4 > end || !fj_parse_hex4(p, &cp1))) {
+                return FJ_ERR_INVALID_ESCAPE;
+            }
+            p += 4;
+            if (cp1 >= 0xD800 && cp1 <= 0xDBFF) {
+                uint32_t cp2 = 0;
+                if (fj_unlikely(p + 6 > end || p[0] != '\\' || p[1] != 'u' ||
+                                !fj_parse_hex4(p + 2, &cp2) ||
+                                cp2 < 0xDC00 || cp2 > 0xDFFF)) {
+                    return FJ_ERR_INVALID_ESCAPE;
+                }
+                p += 6;
+                uint32_t cp = 0x10000u + (((cp1 - 0xD800u) << 10) | (cp2 - 0xDC00u));
+                w += fj_encode_utf8(cp, w);
+            } else if (fj_unlikely(cp1 >= 0xDC00 && cp1 <= 0xDFFF)) {
+                return FJ_ERR_INVALID_ESCAPE;
+            } else {
+                w += fj_encode_utf8(cp1, w);
+            }
+            continue;
+        }
+        return FJ_ERR_INVALID_ESCAPE;
     }
 
     *out_len = (uint32_t)(w - dst);
@@ -479,30 +491,28 @@ fj_status fj_get_raw_value(fj_scanner* s, fj_str* out_raw) {
     return FJ_OK;
 }
 
+fj_status fj_get_str_inplace_resume(fj_scanner* s, const char* start, const char* resume, fj_str* out_str) {
+    s->flags &= (uint8_t)~FJ_FLAG_VALUE_PENDING;
+    if (s->mode == FJ_MODE_FAST) {
+        return scan_string_inplace_fast(s, start, resume, out_str);
+    }
+    return scan_string_inplace_strict(s, start, resume, out_str);
+}
+
 fj_status fj_get_str_inplace_slow(fj_scanner* s, fj_str* out_str) {
-    fj_str raw;
-    fj_status st = fj_get_raw_str_slow(s, &raw);
-    if (fj_unlikely(st != FJ_OK)) return st;
-
-    if (fj_likely(!(raw.flags & FJ_STR_HAS_ESCAPE))) {
-        *out_str = raw;
-        return FJ_OK;
+    s->flags &= (uint8_t)~FJ_FLAG_VALUE_PENDING;
+    const char* p = (s->mode == FJ_MODE_FAST)
+        ? skip_ws_fast(s->cur, s->end, s->safe_end)
+        : skip_ws_strict(s->cur, s->end, s->safe_end);
+    s->cur = p;
+    if (fj_unlikely(p >= s->end || *p != '"')) {
+        return fj_fail(s, p >= s->end ? FJ_ERR_UNEXPECTED_EOF : FJ_ERR_TYPE_MISMATCH, p);
     }
-    if (fj_unlikely(!(s->flags & FJ_FLAG_MUTABLE))) {
-        return fj_fail(s, FJ_ERR_BUFFER_TOO_SMALL, raw.ptr);
+    const char* start = p + 1;
+    if (s->mode == FJ_MODE_FAST) {
+        return scan_string_inplace_fast(s, start, start, out_str);
     }
-
-    uint32_t decoded_len = 0;
-    // Safe cast: caller explicitly opted into FJ_FLAG_MUTABLE
-    char* mutable_ptr = (char*)(uintptr_t)raw.ptr;
-    st = fj_unescape_range(raw.ptr, raw.len, mutable_ptr, &decoded_len);
-    if (fj_unlikely(st != FJ_OK)) {
-        return fj_fail(s, st, raw.ptr);
-    }
-    out_str->ptr = mutable_ptr;
-    out_str->len = decoded_len;
-    out_str->flags = FJ_STR_DECODED;
-    return FJ_OK;
+    return scan_string_inplace_strict(s, start, start, out_str);
 }
 
 fj_status fj_get_str_copy(fj_scanner* s, char* scratch, size_t scratch_cap, fj_str* out_str) {

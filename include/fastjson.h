@@ -185,24 +185,42 @@ static inline int fj_swar_short_ascii_str_(const char* q) {
 
 // Full-length clean-ASCII string scanner in pure 2x8B unrolled GPR SWAR (100% portable C11):
 // Faster than NEON for all strings < ~200B due to zero fmov exit latency!
-static inline const char* fj_swar_scan_ascii_str_(const char* q, const char* safe_end, const char* end) {
+// On non-ASCII / escape / tail, writes the resume chunk pointer to *out_resume (if non-NULL)
+// so slow-path unescaping never re-scans the already-validated ASCII prefix.
+static inline const char* fj_swar_scan_ascii_str_ex_(const char* q, const char* safe_end,
+                                                     const char* end, const char** out_resume) {
     while (q < safe_end) {
         int r0 = fj_swar8_ascii_str_(q);
         if (r0 >= 0) {
             const char* hit_p = q + r0;
-            return (hit_p < end) ? hit_p : NULL;
+            if (FJ_LIKELY(hit_p < end)) return hit_p;
+            if (out_resume) *out_resume = q;
+            return NULL;
         }
-        if (FJ_UNLIKELY(r0 == -2)) return NULL;
+        if (FJ_UNLIKELY(r0 == -2)) {
+            if (out_resume) *out_resume = q;
+            return NULL;
+        }
 
         int r1 = fj_swar8_ascii_str_(q + 8);
         if (r1 >= 0) {
             const char* hit_p = q + 8 + r1;
-            return (hit_p < end) ? hit_p : NULL;
+            if (FJ_LIKELY(hit_p < end)) return hit_p;
+            if (out_resume) *out_resume = q + 8;
+            return NULL;
         }
-        if (FJ_UNLIKELY(r1 == -2)) return NULL;
+        if (FJ_UNLIKELY(r1 == -2)) {
+            if (out_resume) *out_resume = q + 8;
+            return NULL;
+        }
         q += 16;
     }
+    if (out_resume) *out_resume = q;
     return NULL;
+}
+
+static inline const char* fj_swar_scan_ascii_str_(const char* q, const char* safe_end, const char* end) {
+    return fj_swar_scan_ascii_str_ex_(q, safe_end, end, NULL);
 }
 
 // ============================================================================
@@ -242,6 +260,7 @@ fj_status fj_get_raw_str_slow(fj_scanner* s, fj_str* out_raw);
 fj_status fj_get_raw_num(fj_scanner* s, fj_str* out_raw);
 fj_status fj_get_raw_value(fj_scanner* s, fj_str* out_raw);
 fj_status fj_get_str_inplace_slow(fj_scanner* s, fj_str* out_str);
+fj_status fj_get_str_inplace_resume(fj_scanner* s, const char* start, const char* resume, fj_str* out_str);
 fj_status fj_get_str_copy(fj_scanner* s, char* scratch, size_t scratch_cap, fj_str* out_str);
 fj_status fj_unescape_str_copy(fj_str raw, char* dst, size_t dst_cap, fj_str* out_str);
 fj_status fj_get_number_slow(fj_scanner* s, fj_num* out_num);
@@ -440,7 +459,8 @@ static inline fj_status fj_get_str_inplace(fj_scanner* s, fj_str* out_str) {
     const char* p = s->cur;
     if (FJ_LIKELY(p < s->safe_end && *p == '"')) {
         const char* q = p + 1;
-        const char* q_end = fj_swar_scan_ascii_str_(q, s->safe_end, s->end);
+        const char* resume = q;
+        const char* q_end = fj_swar_scan_ascii_str_ex_(q, s->safe_end, s->end, &resume);
         if (FJ_LIKELY(q_end != NULL)) {
             s->flags &= (uint8_t)~FJ_FLAG_VALUE_PENDING;
             s->cur = q_end + 1;
@@ -449,6 +469,7 @@ static inline fj_status fj_get_str_inplace(fj_scanner* s, fj_str* out_str) {
             out_str->flags = FJ_STR_NONE;
             return FJ_OK;
         }
+        return fj_get_str_inplace_resume(s, q, resume, out_str);
     }
     return fj_get_str_inplace_slow(s, out_str);
 }
@@ -514,33 +535,63 @@ static inline fj_status fj_get_f64(fj_scanner* s, double* out_val) {
                 return fj_get_f64_slow(s, out_val);
             }
         } else if (FJ_LIKELY(d <= 9)) {
-            const char* is = p;
             mant = d;
-            p++;
-            while ((d = (unsigned char)(*p - '0')) <= 9) {
-                mant = mant * 10u + d;
-                p++;
+            unsigned char d1 = (unsigned char)(p[1] - '0');
+            if (d1 <= 9) {
+                mant = mant * 10u + d1;
+                unsigned char d2 = (unsigned char)(p[2] - '0');
+                if (d2 <= 9) {
+                    mant = mant * 10u + d2;
+                    const char* is = p;
+                    p += 3;
+                    while ((d = (unsigned char)(*p - '0')) <= 9) {
+                        mant = mant * 10u + d;
+                        p++;
+                    }
+                    int_d = (size_t)(p - is);
+                } else {
+                    p += 2;
+                    int_d = 2;
+                }
+            } else {
+                p += 1;
+                int_d = 1;
             }
-            int_d = (size_t)(p - is);
         } else {
             return fj_get_f64_slow(s, out_val);
         }
         if (*p == '.') {
             p++;
-            if (FJ_UNLIKELY((unsigned char)(*p - '0') > 9)) {
+            unsigned char fd = (unsigned char)(p[0] - '0');
+            if (FJ_UNLIKELY(fd > 9)) {
                 return fj_get_f64_slow(s, out_val);
             }
-            const char* fs = p;
-            uint32_t d4;
-            while (fj_parse_4digits_(p, &d4)) {
-                mant = mant * 10000u + d4;
-                p += 4;
-            }
-            while ((d = (unsigned char)(*p - '0')) <= 9) {
-                mant = mant * 10u + d;
-                p++;
-            }
-            frac_d = (size_t)(p - fs);
+            mant = mant * 10u + fd;
+            if ((fd = (unsigned char)(p[1] - '0')) <= 9) {
+                mant = mant * 10u + fd;
+                if ((fd = (unsigned char)(p[2] - '0')) <= 9) {
+                    mant = mant * 10u + fd;
+                    if ((fd = (unsigned char)(p[3] - '0')) <= 9) {
+                        mant = mant * 10u + fd;
+                        if ((fd = (unsigned char)(p[4] - '0')) <= 9) {
+                            mant = mant * 10u + fd;
+                            if ((fd = (unsigned char)(p[5] - '0')) <= 9) {
+                                mant = mant * 10u + fd;
+                                if ((fd = (unsigned char)(p[6] - '0')) <= 9) {
+                                    mant = mant * 10u + fd;
+                                    const char* fs = p;
+                                    p += 7;
+                                    while ((fd = (unsigned char)(*p - '0')) <= 9) {
+                                        mant = mant * 10u + fd;
+                                        p++;
+                                    }
+                                    frac_d = (size_t)(p - fs);
+                                } else { p += 6; frac_d = 6; }
+                            } else { p += 5; frac_d = 5; }
+                        } else { p += 4; frac_d = 4; }
+                    } else { p += 3; frac_d = 3; }
+                } else { p += 2; frac_d = 2; }
+            } else { p += 1; frac_d = 1; }
         }
         if (FJ_LIKELY(int_d + frac_d <= 15 && fj_is_delim_((unsigned char)*p))) {
             double v = (double)mant;
@@ -598,22 +649,39 @@ static inline fj_status fj_get_number(fj_scanner* s, fj_num* out_num) {
             return fj_get_number_slow(s, out_num);
         }
 
-        // Fractional float path
+        // Fractional float path (unrolled fixed-offset digit ladder, zero 4-digit loop mispredict)
         p++;
-        if (FJ_UNLIKELY((unsigned char)(*p - '0') > 9)) {
+        unsigned char fd = (unsigned char)(p[0] - '0');
+        if (FJ_UNLIKELY(fd > 9)) {
             return fj_get_number_slow(s, out_num);
         }
-        const char* fs = p;
-        uint32_t d4;
-        while (fj_parse_4digits_(p, &d4)) {
-            mant = mant * 10000u + d4;
-            p += 4;
-        }
-        while ((d = (unsigned char)(*p - '0')) <= 9) {
-            mant = mant * 10u + d;
-            p++;
-        }
-        size_t frac_d = (size_t)(p - fs);
+        mant = mant * 10u + fd;
+        size_t frac_d;
+        if ((fd = (unsigned char)(p[1] - '0')) <= 9) {
+            mant = mant * 10u + fd;
+            if ((fd = (unsigned char)(p[2] - '0')) <= 9) {
+                mant = mant * 10u + fd;
+                if ((fd = (unsigned char)(p[3] - '0')) <= 9) {
+                    mant = mant * 10u + fd;
+                    if ((fd = (unsigned char)(p[4] - '0')) <= 9) {
+                        mant = mant * 10u + fd;
+                        if ((fd = (unsigned char)(p[5] - '0')) <= 9) {
+                            mant = mant * 10u + fd;
+                            if ((fd = (unsigned char)(p[6] - '0')) <= 9) {
+                                mant = mant * 10u + fd;
+                                const char* fs = p;
+                                p += 7;
+                                while ((fd = (unsigned char)(*p - '0')) <= 9) {
+                                    mant = mant * 10u + fd;
+                                    p++;
+                                }
+                                frac_d = (size_t)(p - fs);
+                            } else { p += 6; frac_d = 6; }
+                        } else { p += 5; frac_d = 5; }
+                    } else { p += 4; frac_d = 4; }
+                } else { p += 3; frac_d = 3; }
+            } else { p += 2; frac_d = 2; }
+        } else { p += 1; frac_d = 1; }
         if (FJ_LIKELY(int_d + frac_d <= 15 && fj_is_delim_((unsigned char)*p))) {
             double v = (double)mant / kPow10[frac_d];
             s->flags &= (uint8_t)~FJ_FLAG_VALUE_PENDING;

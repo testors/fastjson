@@ -206,6 +206,237 @@ static inline fj_status FJ_FN(scan_string)(fj_scanner* s, fj_str* out_raw) {
 }
 
 // ============================================================================
+// 1-Pass Combined String Scan + In-Place Unescape (zero double-scanning!)
+// Expects [start, p) already validated clean ASCII; returns zero-copy if no '\'.
+// ============================================================================
+
+static fj_status FJ_FN(scan_string_inplace)(fj_scanner* s, const char* start, const char* p,
+                                            fj_str* out_str) {
+    const char* const end = s->end;
+    const char* const safe_end = s->safe_end;
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    const uint8x16_t v_quote = vdupq_n_u8('"');
+    const uint8x16_t v_bs    = vdupq_n_u8('\\');
+#if FJ_STRICT
+    const int8x16_t  v_sctrl = vdupq_n_s8(0x20);
+#else
+    const uint8x16_t v_ctrl  = vdupq_n_u8(0x20);
+#endif
+#endif
+
+    // Phase A: Zero-copy scan until closing '"' or first '\'
+    for (;;) {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        while (p < safe_end) {
+            uint8x16_t v = vld1q_u8((const uint8_t*)p);
+#if FJ_STRICT
+            uint8x16_t hit = vorrq_u8(
+                vorrq_u8(vceqq_u8(v, v_quote), vceqq_u8(v, v_bs)),
+                vcltq_s8(vreinterpretq_s8_u8(v), v_sctrl)
+            );
+#else
+            uint8x16_t hit = vorrq_u8(vorrq_u8(vceqq_u8(v, v_quote), vceqq_u8(v, v_bs)),
+                                      vcltq_u8(v, v_ctrl));
+#endif
+            uint64_t mask = fj_neon_movemask(hit);
+            if (mask != 0) {
+                p += (fj_ctzll(mask) >> 2);
+                goto phase_a_special;
+            }
+            p += 16;
+        }
+#else
+        while (p + 8 <= end) {
+            uint64_t w;
+            memcpy(&w, p, 8);
+#if FJ_STRICT
+            if (w & 0x8080808080808080ULL) break;
+#endif
+            uint64_t has_lt20 = (w - 0x2020202020202020ULL) & ~w & 0x8080808080808080ULL;
+            uint64_t xq = w ^ 0x2222222222222222ULL;
+            uint64_t has_q = (xq - 0x0101010101010101ULL) & ~xq & 0x8080808080808080ULL;
+            uint64_t xb = w ^ 0x5C5C5C5C5C5C5C5CULL;
+            uint64_t has_b = (xb - 0x0101010101010101ULL) & ~xb & 0x8080808080808080ULL;
+            uint64_t any = has_lt20 | has_q | has_b;
+            if (any != 0) {
+                p += (fj_ctzll(any) >> 3);
+                goto phase_a_special;
+            }
+            p += 8;
+        }
+#endif
+        while (p < end) {
+            unsigned char c = (unsigned char)*p;
+#if FJ_STRICT
+            if (c == '"' || c == '\\' || c < 0x20 || c >= 0x80) goto phase_a_special;
+#else
+            if (c == '"' || c == '\\') goto phase_a_special;
+#endif
+            p++;
+        }
+        return fj_fail(s, FJ_ERR_UNEXPECTED_EOF, p);
+
+    phase_a_special:
+        if (fj_unlikely(p >= end)) {
+            return fj_fail(s, FJ_ERR_UNEXPECTED_EOF, p);
+        }
+        unsigned char c = (unsigned char)*p;
+        if (c == '"') {
+            out_str->ptr = start;
+            out_str->len = (uint32_t)(p - start);
+            out_str->flags = FJ_STR_NONE;
+            s->cur = p + 1;
+            return FJ_OK;
+        }
+        if (c == '\\') {
+            goto phase_b_enter;
+        }
+#if FJ_STRICT
+        if (c < 0x20) {
+            return fj_fail(s, FJ_ERR_SYNTAX, p);
+        }
+        p = fj_validate_utf8_run(p, end, (s->flags & FJ_FLAG_PADDED) != 0);
+        if (fj_unlikely(!p)) {
+            return fj_fail(s, FJ_ERR_INVALID_UTF8, s->cur);
+        }
+#else
+        if (c == 0 && p >= end) {
+            return fj_fail(s, FJ_ERR_UNEXPECTED_EOF, p);
+        }
+        p++;
+#endif
+    }
+
+phase_b_enter:
+    if (fj_unlikely(!(s->flags & FJ_FLAG_MUTABLE))) {
+        return fj_fail(s, FJ_ERR_BUFFER_TOO_SMALL, start);
+    }
+
+    // Phase B: Single-pass scan + in-place unescape starting directly at first '\'
+    {
+        char* w = (char*)(uintptr_t)p;
+        goto phase_b_esc;
+
+        for (;;) {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            while (p < safe_end) {
+                uint8x16_t v = vld1q_u8((const uint8_t*)p);
+#if FJ_STRICT
+                uint8x16_t hit = vorrq_u8(
+                    vorrq_u8(vceqq_u8(v, v_quote), vceqq_u8(v, v_bs)),
+                    vcltq_s8(vreinterpretq_s8_u8(v), v_sctrl)
+                );
+#else
+                uint8x16_t hit = vorrq_u8(vorrq_u8(vceqq_u8(v, v_quote), vceqq_u8(v, v_bs)),
+                                          vcltq_u8(v, v_ctrl));
+#endif
+                uint64_t mask = fj_neon_movemask(hit);
+                if (mask == 0) {
+                    // Safe in-place SIMD copy: w < p and all 16 bytes are strictly before closing '"'
+                    vst1q_u8((uint8_t*)w, v);
+                    p += 16;
+                    w += 16;
+                    continue;
+                }
+                size_t adv = fj_ctzll(mask) >> 2;
+                const char* stop = p + adv;
+                if (fj_unlikely(stop > end)) stop = end;
+                while (p < stop) *w++ = *p++;
+                goto phase_b_special;
+            }
+#endif
+            while (p < end) {
+                unsigned char c = (unsigned char)*p;
+#if FJ_STRICT
+                if (c == '"' || c == '\\' || c < 0x20 || c >= 0x80) goto phase_b_special;
+#else
+                if (c == '"' || c == '\\') goto phase_b_special;
+#endif
+                *w++ = (char)c;
+                p++;
+            }
+            return fj_fail(s, FJ_ERR_UNEXPECTED_EOF, p);
+
+        phase_b_special:
+            if (fj_unlikely(p >= end)) {
+                return fj_fail(s, FJ_ERR_UNEXPECTED_EOF, p);
+            }
+            {
+                unsigned char c = (unsigned char)*p;
+                if (c == '"') {
+                    out_str->ptr = start;
+                    out_str->len = (uint32_t)(w - start);
+                    out_str->flags = FJ_STR_DECODED;
+                    s->cur = p + 1;
+                    return FJ_OK;
+                }
+                if (c == '\\') {
+                phase_b_esc:
+                    p++;
+                    if (fj_unlikely(p >= end)) {
+                        return fj_fail(s, FJ_ERR_UNEXPECTED_EOF, p);
+                    }
+                    unsigned char esc = (unsigned char)*p;
+                    uint8_t mapped = FJ_ESC_MAP[esc];
+                    if (fj_likely(mapped != 0)) {
+                        *w++ = (char)mapped;
+                        p++;
+                        continue;
+                    }
+                    if (fj_likely(esc == 'u')) {
+                        p++;
+                        uint32_t cp1 = 0;
+                        if (fj_unlikely(p + 4 > end || !fj_parse_hex4(p, &cp1))) {
+                            return fj_fail(s, FJ_ERR_INVALID_ESCAPE, p);
+                        }
+                        p += 4;
+                        if (cp1 >= 0xD800 && cp1 <= 0xDBFF) {
+                            uint32_t cp2 = 0;
+                            if (fj_unlikely(p + 6 > end || p[0] != '\\' || p[1] != 'u' ||
+                                            !fj_parse_hex4(p + 2, &cp2) ||
+                                            cp2 < 0xDC00 || cp2 > 0xDFFF)) {
+                                return fj_fail(s, FJ_ERR_INVALID_ESCAPE, p);
+                            }
+                            p += 6;
+                            uint32_t cp = 0x10000u + (((cp1 - 0xD800u) << 10) | (cp2 - 0xDC00u));
+                            w += fj_encode_utf8(cp, w);
+                        } else if (fj_unlikely(cp1 >= 0xDC00 && cp1 <= 0xDFFF)) {
+                            return fj_fail(s, FJ_ERR_INVALID_ESCAPE, p);
+                        } else {
+                            w += fj_encode_utf8(cp1, w);
+                        }
+                        continue;
+                    }
+                    return fj_fail(s, FJ_ERR_INVALID_ESCAPE, p);
+                }
+#if FJ_STRICT
+                if (c < 0x20) {
+                    return fj_fail(s, FJ_ERR_SYNTAX, p);
+                }
+                {
+                    const char* next_p = fj_validate_utf8_run(p, end, (s->flags & FJ_FLAG_PADDED) != 0);
+                    if (fj_unlikely(!next_p)) {
+                        return fj_fail(s, FJ_ERR_INVALID_UTF8, p);
+                    }
+                    size_t ulen = (size_t)(next_p - p);
+                    memmove(w, p, ulen);
+                    w += ulen;
+                    p = next_p;
+                }
+#else
+                if (c == 0 && p >= end) {
+                    return fj_fail(s, FJ_ERR_UNEXPECTED_EOF, p);
+                }
+                *w++ = (char)c;
+                p++;
+#endif
+            }
+        }
+    }
+}
+
+// ============================================================================
 // Number scanning (returns raw slice without converting)
 // ============================================================================
 

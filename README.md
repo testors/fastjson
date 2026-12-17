@@ -6,9 +6,9 @@ Inspired by zero-DOM streaming scanner designs: single-pass pointer scanning, ze
 
 ## Features
 
-- **Zero-DOM / Zero-Allocation Hot Path**: Pull/Cursor core ([include/fastjson.h](include/fastjson.h)) performs 0 `malloc` calls during scanning.
+- **Zero-DOM / Zero-Allocation Hot Path**: Pull/Cursor core ([include/fastjson.h](include/fastjson.h)) performs 0 `malloc` calls during scanning and has **zero `strtod`/locale dependencies** (Clinger + 128-bit Eisel-Lemire + exact multi-precision decimal `f64` parser).
 - **2-Track Mode (`FJ_MODE_FAST` / `FJ_MODE_STRICT`)**:
-  - `FJ_MODE_STRICT`: Full RFC 8259 + UTF-8 + surrogate pair conformance (100% pass on `nst/JSONTestSuite`: 95/95 `y_*`, 188/188 `n_*`, 0 crashes/UB on `i_*`).
+  - `FJ_MODE_STRICT`: Full RFC 8259 + UTF-8 + surrogate pair conformance (100% pass on `nst/JSONTestSuite`: 95/95 `y_*`, 188/188 `n_*`, 0 crashes/UB on `i_*`; 1,000,000-case differential fuzzing vs `yyjson` with 0 mismatches under ASan/UBSan).
   - `FJ_MODE_FAST`: Trusted-input fast path with 64B NEON+PMULL branchless container skipping (up to 28+ GB/s).
 - **Layer 0 Streaming I/O** ([include/fastjson_io.h](include/fastjson_io.h)): 64B padded buffers (`fj_buf`), POSIX `mmap` loader (`fj_mmap`), and O(1)-memory streaming JSONL reader (`fj_jsonl_reader`).
 - **Layer 2 Zero-Overhead Path & 1-Pass Projection** ([include/fastjson_path.h](include/fastjson_path.h)): Stack-allocated compiled paths (`a.b[0].c` and RFC 6901 `/a/b/0/c`) and static prefix-trie 1-pass multi-field extractor (`fj_proj`).
@@ -25,6 +25,10 @@ make test-san
 
 # Run nst/JSONTestSuite RFC 8259 conformance suite (318 cases, ASan + UBSan)
 make test-conformance
+
+# Run CLI regression tests and yyjson differential fuzzer (ASan + UBSan)
+make test-cli
+make test-fuzz FUZZ_ITERS=100000
 
 # Build and run 10-adapter comparison benchmark suite
 make bench-deps

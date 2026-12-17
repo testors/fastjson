@@ -445,6 +445,194 @@ static void test_read_val_api(fj_mode mode) {
     g_tests_run++;
 }
 
+static uint64_t f64_bits(double v) {
+    uint64_t b = 0;
+    memcpy(&b, &v, sizeof(b));
+    return b;
+}
+
+static void test_f64_eisel_lemire_and_exact_decimal(void) {
+    static const char* const exact_cases[] = {
+        "0", "-0", "0.0", "-0.0", "0e999999", "-0.000000e+999999",
+        "1", "-1", "0.1", "0.2", "0.3", "0.12345678901234567",
+        "-123.456789", "3.14159265358979323846264338327950288",
+        "1e22", "1e23", "1e-22", "1e-23", "1e100", "1e-100",
+        "1e308", "1.7976931348623157e308", "-1.7976931348623157e308",
+        "2.2250738585072014e-308", "2.225073858507201e-308",
+        "2.2250738585072009e-308", "2.2250738585072006e-308",
+        "4.9406564584124654e-324", "-4.9406564584124654e-324",
+        "2.4703282292062328e-324", "2.4703282292062327e-324",
+        "5e-324", "1e-324", "1e-325", "1e-10000", "-1e-10000",
+        // Exact halfway ties & Eisel-Lemire hard cases
+        "9007199254740992", "9007199254740993", "9007199254740994", "9007199254740995",
+        "18014398509481984.5", "18014398509481986.5", "18014398509481988.5",
+        "36028797018963968e-1", "72057594037927936e-1",
+        "1.448997445238699", "3.518437208883201171875",
+        "2.22507385850720113605740979670913197593481954635164564e-308",
+        "0.000000000000000000000012345678901234567890123456789",
+        "99999999999999999999", "999999999999999999999999999999",
+        "1.00000000000000011102230246251565404236316680908203125",
+        "1.00000000000000011102230246251565404236316680908203126",
+        "1.00000000000000033306690738754696212708950042724609375",
+        // Exact 2^-1075 (halfway between 0 and DBL_TRUE_MIN -> rounds to even 0.0!)
+        "2.4703282292062327208828439643411068618252990130716238221279284125033775363510437593264991818081799618989828234772285886546332835517796989819938739800539093906315035659515570226392290858392449105184435931802849936536152500319370457678249219365623669863658480757001585769269903706311928279558551332927834338409351978015531246597263579574622766465272827220056374006485499977096599470454020828166226237857393450736339007967761930577506740176324673600968951340535537458516661134223766678604162159680461914467291840300530057530849048765391711386591646239524912623653881879636239373280423891018672348497668235089863388587925628302755995657524455507255189313690836254779186948667994968324049705821028513185451396213837722826145437693412532098591327667236328125e-324",
+        // Exact 2^-1075 + 1e-1091 -> strictly > 2^-1075 -> rounds UP to DBL_TRUE_MIN!
+        "2.47032822920623272088284396434110686182529901307162382212792841250337753635104375932649918180817996189898282347722858865463328355177969898199387398005390939063150356595155702263922908583924491051844359318028499365361525003193704576782492193656236698636584807570015857692699037063119282795585513329278343384093519780155312465972635795746227664652728272200563740064854999770965994704540208281662262378573934507363390079677619305775067401763246736009689513405355374585166611342237666786041621596804619144672918403005300575308490487653917113865916462395249126236538818796362393732804238910186723484976682350898633885879256283027559956575244555072551893136908362547791869486679949683240497058210285131854513962138377228261454376934125320985913276672363281251e-324"
+    };
+
+    for (size_t i = 0; i < sizeof(exact_cases) / sizeof(exact_cases[0]); i++) {
+        const char* num_str = exact_cases[i];
+        size_t len = strlen(num_str);
+        double expected = strtod(num_str, NULL);
+        uint64_t exp_bits = f64_bits(expected);
+
+        char* pbuf = make_padded_copy(num_str, len);
+        for (int mode_i = 0; mode_i < 2; mode_i++) {
+            fj_mode mode = (mode_i == 0) ? FJ_MODE_FAST : FJ_MODE_STRICT;
+            for (int pad = 0; pad < 2; pad++) {
+                fj_scanner s;
+                if (pad) fj_init_padded(&s, pbuf, len, mode, FJ_FLAG_NONE);
+                else     fj_init(&s, num_str, len, mode);
+                double got = 0.0;
+                CHECK(fj_get_f64(&s, &got) == FJ_OK);
+                CHECK(fj_finish_root(&s) == FJ_OK);
+                if (f64_bits(got) != exp_bits) {
+                    fprintf(stderr, "f64 bit mismatch for '%s': got=0x%016llx exp=0x%016llx\n",
+                            num_str, (unsigned long long)f64_bits(got), (unsigned long long)exp_bits);
+                    exit(1);
+                }
+            }
+        }
+        free(pbuf);
+    }
+
+    // 1,000-digit decimal string: 1 + 400 zeros + e-400 == 1.0
+    char huge[512];
+    huge[0] = '1';
+    memset(huge + 1, '0', 400);
+    memcpy(huge + 401, "e-400", 6);
+    fj_scanner s;
+    fj_init(&s, huge, strlen(huge), FJ_MODE_STRICT);
+    double v = 0.0;
+    CHECK(fj_get_f64(&s, &v) == FJ_OK);
+    CHECK(f64_bits(v) == f64_bits(1.0));
+
+    // Overflows must return FJ_ERR_NUMBER_OVERFLOW
+    static const char* const ovf_cases[] = {
+        "1.7976931348623159e308", "-1.7976931348623159e308",
+        "1e309", "-1e309", "1e999999999"
+    };
+    for (size_t i = 0; i < sizeof(ovf_cases) / sizeof(ovf_cases[0]); i++) {
+        fj_init(&s, ovf_cases[i], strlen(ovf_cases[i]), FJ_MODE_STRICT);
+        double ov = 0.0;
+        CHECK(fj_get_f64(&s, &ov) == FJ_ERR_NUMBER_OVERFLOW);
+    }
+
+    g_tests_run++;
+}
+
+static void test_1pass_string_edges(fj_mode mode) {
+    // Prefix lengths 0,1,7,8,15,16,17,31,32,64 before first '\', plus long >48B run AFTER '\'
+    // to exercise the 1-pass NEON vst1q_u8 in-place copy + tail preservation!
+    static const size_t prefixes[] = {0, 1, 7, 8, 15, 16, 17, 31, 32, 64};
+    const char* suffix =
+        "\\\"\\\\\\/\\b\\f\\n\\r\\t"
+        "after_escape_long_ascii_run_over_48_bytes_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "\\u0041\\uD55C\\uAE00\\uD83D\\uDE80"
+        "한글과🚀UTF8_after_escape_and_more_text_0123456789_end";
+
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+        size_t plen = prefixes[i];
+        size_t slen = strlen(suffix);
+        // Embed inside an object with a sentinel key AFTER the escaped value to ensure zero overwrite!
+        size_t cap = plen + slen + 64;
+        char* json = (char*)calloc(cap, 1);
+        CHECK(json != NULL);
+        size_t pos = 0;
+        memcpy(json + pos, "{\"v\":\"", 6); pos += 6;
+        memset(json + pos, 'a', plen); pos += plen;
+        memcpy(json + pos, suffix, slen); pos += slen;
+        memcpy(json + pos, "\",\"after\":777}", 14); pos += 14;
+
+        char* pbuf = make_padded_copy(json, pos);
+        char* ubuf = (char*)malloc(pos);
+        CHECK(ubuf != NULL);
+        memcpy(ubuf, json, pos);
+
+        // 1. Mutable padded in-place
+        fj_scanner s1;
+        fj_init_padded(&s1, pbuf, pos, mode, FJ_FLAG_MUTABLE);
+        fj_obj o1;
+        fj_str k1, v1;
+        int64_t after1 = 0;
+        CHECK(fj_obj_begin(&s1, &o1) == FJ_OK);
+        CHECK(fj_obj_next(&s1, &o1, &k1) == FJ_OK && fj_str_eq_lit(k1, "v"));
+        CHECK(fj_get_str_inplace(&s1, &v1) == FJ_OK);
+        CHECK(fj_obj_next(&s1, &o1, &k1) == FJ_OK && fj_str_eq_lit(k1, "after"));
+        CHECK(fj_get_i64(&s1, &after1) == FJ_OK && after1 == 777);
+        CHECK(fj_obj_next(&s1, &o1, &k1) == FJ_END);
+
+        // 2. Mutable unpadded in-place (ASan catches any 1-byte overread/overwrite!)
+        fj_scanner s2;
+        fj_init(&s2, ubuf, pos, mode);
+        s2.flags |= FJ_FLAG_MUTABLE;
+        fj_obj o2;
+        fj_str k2, v2;
+        int64_t after2 = 0;
+        CHECK(fj_obj_begin(&s2, &o2) == FJ_OK);
+        CHECK(fj_obj_next(&s2, &o2, &k2) == FJ_OK);
+        CHECK(fj_get_str_inplace(&s2, &v2) == FJ_OK);
+        CHECK(fj_obj_next(&s2, &o2, &k2) == FJ_OK);
+        CHECK(fj_get_i64(&s2, &after2) == FJ_OK && after2 == 777);
+        CHECK(fj_obj_next(&s2, &o2, &k2) == FJ_END);
+
+        // 3. Const unpadded copy
+        fj_scanner s3;
+        fj_init(&s3, json, pos, mode);
+        fj_obj o3;
+        fj_str k3, v3;
+        char scratch[512];
+        CHECK(fj_obj_begin(&s3, &o3) == FJ_OK);
+        CHECK(fj_obj_next(&s3, &o3, &k3) == FJ_OK);
+        CHECK(fj_get_str_copy(&s3, scratch, sizeof(scratch), &v3) == FJ_OK);
+
+        // Exact byte-for-byte parity across all 3 paths!
+        CHECK(v1.len == v2.len && memcmp(v1.ptr, v2.ptr, v1.len) == 0);
+        CHECK(v1.len == v3.len && memcmp(v1.ptr, v3.ptr, v1.len) == 0);
+
+        // 4. Const buffer calling fj_get_str_inplace on escaped string must fail without mutating
+        char* ro_copy = (char*)malloc(pos);
+        CHECK(ro_copy != NULL);
+        memcpy(ro_copy, json, pos);
+        fj_scanner s4;
+        fj_init(&s4, ro_copy, pos, mode); // FJ_FLAG_MUTABLE NOT set!
+        fj_obj o4;
+        fj_str k4, v4;
+        CHECK(fj_obj_begin(&s4, &o4) == FJ_OK);
+        CHECK(fj_obj_next(&s4, &o4, &k4) == FJ_OK);
+        CHECK(fj_get_str_inplace(&s4, &v4) == FJ_ERR_BUFFER_TOO_SMALL);
+        CHECK(memcmp(ro_copy, json, pos) == 0); // zero mutation!
+
+        free(ro_copy);
+        free(ubuf);
+        free(pbuf);
+        free(json);
+    }
+
+    // Strict mode: invalid UTF-8 after an escape must be rejected by 1-pass Phase B
+    if (mode == FJ_MODE_STRICT) {
+        const char bad_after_esc[] = "\"ok\\n\xFF\"";
+        char* pbuf = make_padded_copy(bad_after_esc, sizeof(bad_after_esc) - 1);
+        fj_scanner s;
+        fj_init_padded(&s, pbuf, sizeof(bad_after_esc) - 1, FJ_MODE_STRICT, FJ_FLAG_MUTABLE);
+        fj_str sv;
+        CHECK(fj_get_str_inplace(&s, &sv) == FJ_ERR_INVALID_UTF8);
+        free(pbuf);
+    }
+
+    g_tests_run++;
+}
+
 int main(void) {
     test_scalars_and_modes(FJ_MODE_FAST, 1);
     test_scalars_and_modes(FJ_MODE_FAST, 0);
@@ -461,6 +649,9 @@ int main(void) {
     test_unified_number_and_long_utf8(FJ_MODE_STRICT);
     test_read_val_api(FJ_MODE_FAST);
     test_read_val_api(FJ_MODE_STRICT);
+    test_f64_eisel_lemire_and_exact_decimal();
+    test_1pass_string_edges(FJ_MODE_FAST);
+    test_1pass_string_edges(FJ_MODE_STRICT);
     test_layer2_path(FJ_MODE_FAST);
     test_layer2_path(FJ_MODE_STRICT);
 
