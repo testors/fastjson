@@ -55,7 +55,10 @@ typedef enum {
     FJ_ERR_MAX_DEPTH,
     FJ_ERR_BUFFER_TOO_SMALL,
     FJ_ERR_TRAILING_DATA,
-    FJ_ERR_NOT_FOUND
+    FJ_ERR_NOT_FOUND,
+    FJ_ERR_IO,
+    FJ_ERR_LINE_TOO_LONG,
+    FJ_ERR_OOM
 } fj_status;
 
 enum {
@@ -218,6 +221,7 @@ static inline bool fj_str_eq(fj_str s, const char* lit, size_t lit_len) {
 
 void fj_init(fj_scanner* s, const char* buf, size_t len, fj_mode mode);
 void fj_init_padded(fj_scanner* s, const char* buf, size_t len, fj_mode mode, uint8_t flags);
+const char* fj_status_str(fj_status st);
 
 static inline void fj_set_max_depth(fj_scanner* s, uint32_t max_depth) {
     s->max_depth = max_depth;

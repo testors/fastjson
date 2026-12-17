@@ -6,10 +6,11 @@ build/
 bench/fj_bench
 fj
 
-# Benchmark generated/fetched artifacts
+# Benchmark & test fetched artifacts
 bench/data/
 bench/third_party/
 bench/results/
+tests/third_party/
 
 # OS / editor
 .DS_Store

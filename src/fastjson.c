@@ -365,6 +365,28 @@ fj_status fj_finish_root(fj_scanner* s) {
     return FJ_OK;
 }
 
+const char* fj_status_str(fj_status st) {
+    switch (st) {
+        case FJ_OK:                   return "OK";
+        case FJ_END:                  return "END";
+        case FJ_ERR_SYNTAX:           return "syntax error";
+        case FJ_ERR_UNEXPECTED_EOF:   return "unexpected EOF";
+        case FJ_ERR_TYPE_MISMATCH:    return "type mismatch";
+        case FJ_ERR_INVALID_ESCAPE:   return "invalid escape sequence";
+        case FJ_ERR_INVALID_UTF8:     return "invalid UTF-8";
+        case FJ_ERR_INVALID_NUMBER:   return "invalid number";
+        case FJ_ERR_NUMBER_OVERFLOW:  return "number overflow";
+        case FJ_ERR_MAX_DEPTH:        return "maximum nesting depth exceeded";
+        case FJ_ERR_BUFFER_TOO_SMALL: return "buffer too small";
+        case FJ_ERR_TRAILING_DATA:    return "trailing data after root value";
+        case FJ_ERR_NOT_FOUND:        return "not found";
+        case FJ_ERR_IO:               return "I/O error";
+        case FJ_ERR_LINE_TOO_LONG:    return "JSONL line exceeds max_line_bytes";
+        case FJ_ERR_OOM:              return "out of memory";
+    }
+    return "unknown error";
+}
+
 // ============================================================================
 // Public Pull/Cursor API (slow-path entry points called from fastjson.h inlines)
 // ============================================================================

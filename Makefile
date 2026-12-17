@@ -8,15 +8,21 @@ BUILD_DIR := build
 LIB_BUILD_DIR := $(BUILD_DIR)/lib
 BENCH_BUILD_DIR := $(BUILD_DIR)/bench
 BENCH_BIN := bench/fj_bench
+CLI_BIN := fj
+LIB_STATIC := $(BUILD_DIR)/libfastjson.a
 TEST_BIN := $(BUILD_DIR)/test_core
 TEST_SAN_BIN := $(BUILD_DIR)/test_core_san
+TEST_P2_BIN := $(BUILD_DIR)/test_phase2
+TEST_P2_SAN_BIN := $(BUILD_DIR)/test_phase2_san
+TEST_CONF_BIN := $(BUILD_DIR)/test_conformance_san
+CLI_SAN_BIN := $(BUILD_DIR)/fj_san
 BENCH_DATA_DIR ?= bench/data
 BENCH_PRESET ?= default
 
 # fastjson core sources
-FJ_SRCS := src/fastjson.c src/fastjson_path.c
-FJ_HDRS := include/fastjson.h include/fastjson_path.h src/fastjson_core_impl.h src/fastjson_num_impl.h
-FJ_OBJS := $(LIB_BUILD_DIR)/fastjson.o $(LIB_BUILD_DIR)/fastjson_path.o
+FJ_SRCS := src/fastjson.c src/fastjson_path.c src/fastjson_io.c
+FJ_HDRS := include/fastjson.h include/fastjson_path.h include/fastjson_io.h src/fastjson_core_impl.h src/fastjson_num_impl.h
+FJ_OBJS := $(LIB_BUILD_DIR)/fastjson.o $(LIB_BUILD_DIR)/fastjson_path.o $(LIB_BUILD_DIR)/fastjson_io.o
 
 # Auto-detect comparison libraries
 HAS_SIMDJSON := $(shell pkg-config --exists simdjson 2>/dev/null && echo 1 || echo 0)
@@ -70,12 +76,19 @@ ifeq ($(HAS_NLOHMANN),1)
   BENCH_OBJS    += $(BENCH_BUILD_DIR)/adapter_nlohmann.o
 endif
 
-.PHONY: help test test-san bench-deps bench-data bench-data-quick bench-build bench bench-quick clean
+.PHONY: all lib help test test-san test-conformance test-cli bench-deps bench-data bench-data-quick bench-build bench bench-quick clean
+
+all: lib $(CLI_BIN)
 
 help:
 	@echo "fastjson targets:"
-	@echo "  make test              - Build and run C11 unit tests"
+	@echo "  make all               - Build libfastjson.a and fj CLI binary"
+	@echo "  make fj                - Build fj CLI binary"
+	@echo "  make lib               - Build static library ($(LIB_STATIC))"
+	@echo "  make test              - Build and run C11 unit tests (Layer 0/1/2)"
 	@echo "  make test-san          - Build and run unit tests with ASan + UBSan"
+	@echo "  make test-conformance  - Run nst/JSONTestSuite RFC 8259 conformance (ASan+UBSan)"
+	@echo "  make test-cli          - Build and run fj CLI regression tests (ASan+UBSan)"
 	@echo "  make bench-deps        - Fetch vendored comparison libraries (yyjson, rapidjson)"
 	@echo "  make bench-data        - Generate default benchmark datasets"
 	@echo "  make bench-data-quick  - Generate quick/small benchmark datasets"
@@ -94,15 +107,41 @@ $(LIB_BUILD_DIR)/fastjson.o: src/fastjson.c $(FJ_HDRS) | $(LIB_BUILD_DIR)
 $(LIB_BUILD_DIR)/fastjson_path.o: src/fastjson_path.c include/fastjson.h include/fastjson_path.h | $(LIB_BUILD_DIR)
 	$(CC) $(CFLAGS) -Iinclude -c $< -o $@
 
+$(LIB_BUILD_DIR)/fastjson_io.o: src/fastjson_io.c include/fastjson.h include/fastjson_io.h | $(LIB_BUILD_DIR)
+	$(CC) $(CFLAGS) -Iinclude -c $< -o $@
+
+lib: $(LIB_STATIC)
+
+$(LIB_STATIC): $(FJ_OBJS) | $(BUILD_DIR)
+	ar rcs $@ $(FJ_OBJS)
+
+$(CLI_BIN): cli/fj_main.c $(FJ_OBJS) $(FJ_HDRS)
+	$(CC) $(CFLAGS) -Iinclude cli/fj_main.c $(FJ_OBJS) -lm -o $@
+
 # Unit tests
-test: $(FJ_OBJS) tests/test_core.c | $(BUILD_DIR)
+test: $(FJ_OBJS) tests/test_core.c tests/test_phase2.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -Iinclude tests/test_core.c $(FJ_OBJS) -lm -o $(TEST_BIN)
 	./$(TEST_BIN)
+	$(CC) $(CFLAGS) -Iinclude tests/test_phase2.c $(FJ_OBJS) -lm -o $(TEST_P2_BIN)
+	./$(TEST_P2_BIN)
 
-test-san: $(FJ_SRCS) $(FJ_HDRS) tests/test_core.c | $(BUILD_DIR)
+test-san: $(FJ_SRCS) $(FJ_HDRS) tests/test_core.c tests/test_phase2.c | $(BUILD_DIR)
 	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-Iinclude tests/test_core.c $(FJ_SRCS) -lm -o $(TEST_SAN_BIN)
 	./$(TEST_SAN_BIN)
+	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-Iinclude tests/test_phase2.c $(FJ_SRCS) -lm -o $(TEST_P2_SAN_BIN)
+	./$(TEST_P2_SAN_BIN)
+
+test-conformance: $(FJ_SRCS) $(FJ_HDRS) tests/test_conformance.c | $(BUILD_DIR)
+	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-Iinclude tests/test_conformance.c $(FJ_SRCS) -lm -o $(TEST_CONF_BIN)
+	python3 tests/run_json_test_suite.py --bin $(TEST_CONF_BIN)
+
+test-cli: $(FJ_SRCS) $(FJ_HDRS) cli/fj_main.c tests/test_cli.py | $(BUILD_DIR)
+	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-Iinclude cli/fj_main.c $(FJ_SRCS) -lm -o $(CLI_SAN_BIN)
+	python3 tests/test_cli.py --bin $(CLI_SAN_BIN)
 
 bench-deps:
 	@bash bench/fetch_deps.sh
@@ -152,4 +191,4 @@ bench-quick: bench-build
 	@python3 bench/run_bench.py --bin $(BENCH_BIN) --data-dir $(BENCH_DATA_DIR) --min-iters 3 --max-iters 15 --target-sec 0.20
 
 clean:
-	rm -rf $(BUILD_DIR) $(BENCH_BIN)
+	rm -rf $(BUILD_DIR) $(BENCH_BIN) $(CLI_BIN)

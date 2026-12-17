@@ -50,6 +50,63 @@ fj_status fj_find_compiled(fj_scanner* s, const fj_path* path);
 // One-shot convenience wrapper (compiles on stack, zero malloc).
 fj_status fj_find_path(fj_scanner* s, const char* expr);
 
+// ============================================================================
+// Layer 2 Extension: 1-Pass Multi-Field Projection (Static Prefix Trie)
+// ============================================================================
+
+#define FJ_PROJ_MAX_FIELDS 64
+#define FJ_PROJ_MAX_NODES  256
+
+typedef struct {
+    fj_seg_kind kind;
+    uint8_t     child_kind_mask; // bit 0: has key children, bit 1: has index children
+    int16_t     first_child;     // index into fj_proj.nodes (-1 if none)
+    int16_t     next_sibling;    // index into fj_proj.nodes (-1 if none)
+    uint32_t    key_len;         // valid when kind == FJ_SEG_KEY
+    const char* key_ptr;         // non-owning slice into original expr
+    uint32_t    index;           // valid when kind == FJ_SEG_INDEX
+    uint32_t    max_index;       // max index among FJ_SEG_INDEX children
+    uint64_t    leaf_mask;       // fields terminating exactly at this node
+    uint64_t    subtree_mask;    // all fields reachable in this node's subtree
+} fj_proj_node;
+
+typedef struct {
+    fj_proj_node nodes[FJ_PROJ_MAX_NODES];
+    uint32_t     node_count;
+    uint32_t     field_count;
+    uint64_t     all_mask;
+} fj_proj;
+
+typedef struct {
+    fj_type type;   // JSON type (valid when found == true)
+    fj_str  raw;    // For strings: unquoted raw slice (+ FJ_STR_HAS_ESCAPE);
+                    // For numbers/bool/null/object/array: raw JSON token/container slice.
+    bool    found;
+} fj_proj_field;
+
+// Initialize an empty projection trie (zero malloc).
+void fj_proj_init(fj_proj* proj);
+
+// Add a compiled path to the projection trie; optionally returns its 0-based field index.
+fj_status fj_proj_add_compiled(fj_proj* proj, const fj_path* path, uint32_t* out_field_idx);
+
+// Add a dot/bracket path (e.g. "user.id", "items[0].price") or JSON Pointer ("/user/id").
+// Note: expr strings must outlive proj.
+fj_status fj_proj_add(fj_proj* proj, const char* expr, uint32_t* out_field_idx);
+
+// Convenience: compile an array of path expressions in one call.
+fj_status fj_proj_compile(const char* const* exprs, uint32_t count, fj_proj* out_proj);
+
+// Execute 1-pass projection on the current JSON value.
+// Always leaves s->cur cleanly positioned right after the value (safe inside loops/arrays).
+// out_fields must have at least proj->field_count elements.
+fj_status fj_proj_exec(fj_scanner* s, const fj_proj* proj, fj_proj_field* out_fields);
+
+// Execute 1-pass projection on a root document / JSONL line.
+// In FJ_MODE_FAST: exits immediately once all target fields are found (no trailing skip).
+// In FJ_MODE_STRICT: validates the entire document and checks trailing data (fj_finish_root).
+fj_status fj_proj_exec_root(fj_scanner* s, const fj_proj* proj, fj_proj_field* out_fields);
+
 #ifdef __cplusplus
 }
 #endif
