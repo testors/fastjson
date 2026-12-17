@@ -54,6 +54,11 @@ def main() -> None:
         with open(bad_path, "wb") as f:
             f.write(b'{"a": [1, 2, ]}')
 
+        # 0. version & help
+        r = run_fj(fj, ["--version"])
+        assert_eq(r.returncode, 0, r.stderr)
+        assert b"fj 0.1.0" in r.stdout
+
         # 1. get (single JSON: --json vs --raw, dot path & JSON Pointer, missing key)
         r = run_fj(fj, ["get", j_path, "events[1].user.tier"])
         assert_eq(r.returncode, 0, r.stderr)

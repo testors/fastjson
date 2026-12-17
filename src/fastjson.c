@@ -1,7 +1,10 @@
 #include "fastjson.h"
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if !defined(FJ_NO_SIMD) && (defined(__ARM_NEON) || defined(__aarch64__))
+#define FJ_HAS_NEON 1
 #include <arm_neon.h>
+#else
+#define FJ_HAS_NEON 0
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -20,7 +23,7 @@ static inline int fj_ctzll(uint64_t x) {
 }
 #endif
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if FJ_HAS_NEON
 static inline uint64_t fj_neon_movemask(uint8x16_t cmp) {
     uint8x8_t narrowed = vshrn_n_u16(vreinterpretq_u16_u8(cmp), 4);
     return vget_lane_u64(vreinterpret_u64_u8(narrowed), 0);
@@ -43,10 +46,9 @@ static inline uint64_t fj_neon_movemask_64(uint8x16_t p0, uint8x16_t p1,
     sum0 = vpaddq_u8(sum0, sum0);
     return vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0);
 }
-#endif
 
 static inline uint64_t fj_prefix_xor(uint64_t bitmask) {
-#if (defined(__ARM_NEON) || defined(__aarch64__)) && defined(__ARM_FEATURE_CRYPTO)
+#if defined(__ARM_FEATURE_CRYPTO)
     return (uint64_t)vmull_p64(bitmask, ~0ULL);
 #else
     bitmask ^= bitmask << 1;
@@ -76,6 +78,7 @@ static inline uint64_t fj_compute_escaped(uint64_t bs, uint64_t* prev_escaped) {
     *prev_escaped = odd_overflow ? 1ULL : 0ULL;
     return escaped;
 }
+#endif
 
 // Character class bitflags
 enum {

@@ -34,6 +34,7 @@ static void fj_print_usage(FILE* out) {
         "  --jsonl                 Stream input as newline-delimited JSON (NDJSON)\n"
         "  --max-line-bytes N      Max JSONL line size in bytes (default: 64 MiB)\n"
         "  -q, --quiet             Suppress summary messages (errors still go to stderr)\n"
+        "  -V, --version           Print version information\n"
         "\n"
         "Subcommand options:\n"
         "  get:\n"
@@ -1167,6 +1168,10 @@ int main(int argc, char** argv) {
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
         fj_print_usage(stdout);
         return (argc < 2) ? 2 : 0;
+    }
+    if (strcmp(argv[1], "-V") == 0 || strcmp(argv[1], "--version") == 0) {
+        printf("fj %s (fastjson C11)\n", FJ_VERSION);
+        return 0;
     }
 
     const char* sub = argv[1];

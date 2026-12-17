@@ -31,7 +31,7 @@ static inline const char* FJ_FN(skip_ws)(const char* p, const char* end, const c
         return p;
     }
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if FJ_HAS_NEON
     const uint8x16_t v_sp = vdupq_n_u8(' ');
     const uint8x16_t v_tb = vdupq_n_u8('\t');
     const uint8x16_t v_lf = vdupq_n_u8('\n');
@@ -48,6 +48,8 @@ static inline const char* FJ_FN(skip_ws)(const char* p, const char* end, const c
         }
         p += 16;
     }
+#else
+    (void)safe_end;
 #endif
 
     while (p < end && (FJ_CHAR_CLASS[(unsigned char)*p] & FJ_CC_WS)) {
@@ -72,7 +74,7 @@ static inline fj_status FJ_FN(scan_string)(fj_scanner* s, fj_str* out_raw) {
     const char* start = p;
     uint32_t str_flags = FJ_STR_NONE;
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if FJ_HAS_NEON
     const uint8x16_t v_quote = vdupq_n_u8('"');
     const uint8x16_t v_bs    = vdupq_n_u8('\\');
 #if FJ_STRICT
@@ -80,10 +82,12 @@ static inline fj_status FJ_FN(scan_string)(fj_scanner* s, fj_str* out_raw) {
 #else
     const uint8x16_t v_ctrl  = vdupq_n_u8(0x20);
 #endif
+#else
+    (void)safe_end;
 #endif
 
     for (;;) {
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if FJ_HAS_NEON
         while (p < safe_end) {
             uint8x16_t v = vld1q_u8((const uint8_t*)p);
 #if FJ_STRICT
@@ -215,7 +219,7 @@ static fj_status FJ_FN(scan_string_inplace)(fj_scanner* s, const char* start, co
     const char* const end = s->end;
     const char* const safe_end = s->safe_end;
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if FJ_HAS_NEON
     const uint8x16_t v_quote = vdupq_n_u8('"');
     const uint8x16_t v_bs    = vdupq_n_u8('\\');
 #if FJ_STRICT
@@ -223,11 +227,13 @@ static fj_status FJ_FN(scan_string_inplace)(fj_scanner* s, const char* start, co
 #else
     const uint8x16_t v_ctrl  = vdupq_n_u8(0x20);
 #endif
+#else
+    (void)safe_end;
 #endif
 
     // Phase A: Zero-copy scan until closing '"' or first '\'
     for (;;) {
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if FJ_HAS_NEON
         while (p < safe_end) {
             uint8x16_t v = vld1q_u8((const uint8_t*)p);
 #if FJ_STRICT
@@ -319,7 +325,7 @@ phase_b_enter:
         goto phase_b_esc;
 
         for (;;) {
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if FJ_HAS_NEON
             while (p < safe_end) {
                 uint8x16_t v = vld1q_u8((const uint8_t*)p);
 #if FJ_STRICT
@@ -517,7 +523,7 @@ static fj_status fj_skip_container_rest_fast(fj_scanner* s) {
     uint64_t prev_in_string = 0; // 0 or ~0ULL
     uint64_t prev_escaped = 0;   // 0 or 1
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if FJ_HAS_NEON
     const uint8x16_t v_quote = vdupq_n_u8('"');
     const uint8x16_t v_bs    = vdupq_n_u8('\\');
     const uint8x16_t v_mask  = vdupq_n_u8(0xDF);
