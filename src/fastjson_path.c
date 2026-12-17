@@ -350,12 +350,7 @@ static void fj_proj_record_leaf(uint64_t leaf_mask, fj_type type, fj_str raw,
                                 fj_proj_field* out_fields, uint64_t* found_mask) {
     uint64_t m = leaf_mask;
     while (m != 0) {
-#if defined(__GNUC__) || defined(__clang__)
-        uint32_t idx = (uint32_t)__builtin_ctzll(m);
-#else
-        uint32_t idx = 0;
-        while (((m >> idx) & 1ULL) == 0) idx++;
-#endif
+        uint32_t idx = (uint32_t)FJ_CTZLL(m);
         out_fields[idx].type = type;
         out_fields[idx].raw = raw;
         out_fields[idx].found = true;

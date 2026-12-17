@@ -12,15 +12,16 @@
 #define fj_unlikely(x) __builtin_expect(!!(x), 0)
 #define fj_noinline    __attribute__((noinline))
 #define fj_ctzll(x)    __builtin_ctzll(x)
+#elif defined(_MSC_VER)
+#define fj_likely(x)   (x)
+#define fj_unlikely(x) (x)
+#define fj_noinline    __declspec(noinline)
+#define fj_ctzll(x)    FJ_CTZLL(x)
 #else
 #define fj_likely(x)   (x)
 #define fj_unlikely(x) (x)
 #define fj_noinline
-static inline int fj_ctzll(uint64_t x) {
-    int n = 0;
-    while ((x & 1ULL) == 0) { x >>= 1; n++; }
-    return n;
-}
+#define fj_ctzll(x)    FJ_CTZLL(x)
 #endif
 
 #if FJ_HAS_NEON
@@ -71,8 +72,8 @@ static inline uint64_t fj_compute_escaped(uint64_t bs, uint64_t* prev_escaped) {
     uint64_t odd_starts  = starts & ODD_BITS;
 
     uint64_t even_end = even_starts + bs_eff;
-    uint64_t odd_end = 0;
-    bool odd_overflow = __builtin_add_overflow(odd_starts, bs_eff, &odd_end);
+    uint64_t odd_end = odd_starts + bs_eff;
+    bool odd_overflow = (odd_end < odd_starts);
 
     uint64_t escaped = (*prev_escaped) | ((even_end & ODD_BITS) | (odd_end & EVEN_BITS));
     *prev_escaped = odd_overflow ? 1ULL : 0ULL;
@@ -87,24 +88,25 @@ enum {
     FJ_CC_VALID_ESC = 1u << 2  // '"', '\\', '/', 'b', 'f', 'n', 'r', 't'
 };
 
-// 256-byte character classification table (stays hot in L1 cache)
+// 256-byte character classification table (stays hot in L1 cache; explicit layout for C11/C++17/MSVC)
+// Bits: 1=WS, 2=NUM_STOP, 3=WS|NUM_STOP, 4=VALID_ESC
 static const uint8_t FJ_CHAR_CLASS[256] = {
-    [0]    = FJ_CC_NUM_STOP,
-    ['\t'] = FJ_CC_WS | FJ_CC_NUM_STOP,
-    ['\n'] = FJ_CC_WS | FJ_CC_NUM_STOP,
-    ['\r'] = FJ_CC_WS | FJ_CC_NUM_STOP,
-    [' ']  = FJ_CC_WS | FJ_CC_NUM_STOP,
-    [',']  = FJ_CC_NUM_STOP,
-    [']']  = FJ_CC_NUM_STOP,
-    ['}']  = FJ_CC_NUM_STOP,
-    ['"']  = FJ_CC_VALID_ESC,
-    ['\\'] = FJ_CC_VALID_ESC,
-    ['/']  = FJ_CC_VALID_ESC,
-    ['b']  = FJ_CC_VALID_ESC,
-    ['f']  = FJ_CC_VALID_ESC,
-    ['n']  = FJ_CC_VALID_ESC,
-    ['r']  = FJ_CC_VALID_ESC,
-    ['t']  = FJ_CC_VALID_ESC,
+    2,0,0,0, 0,0,0,0, 0,3,3,0, 0,3,0,0, /* 0x00..0x0F: \0, \t, \n, \r */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, /* 0x10..0x1F */
+    3,0,4,0, 0,0,0,0, 0,0,0,0, 2,0,0,4, /* 0x20..0x2F: ' ', '"', ',', '/' */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, /* 0x30..0x3F */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, /* 0x40..0x4F */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 4,2,0,0, /* 0x50..0x5F: '\\', ']' */
+    0,0,4,0, 0,0,4,0, 0,0,0,0, 0,0,4,0, /* 0x60..0x6F: 'b', 'f', 'n' */
+    0,0,4,0, 4,0,0,0, 0,0,0,0, 0,2,0,0, /* 0x70..0x7F: 'r', 't', '}' */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
 };
 
 // Single-table hex decoder: 0..15 for valid hex digits, -1 for invalid
@@ -127,16 +129,24 @@ static const int8_t FJ_HEX_VAL[256] = {
     -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
 };
 
-// Direct 1-byte escape lookup table (0 = not a 1-byte escape)
+// Direct 1-byte escape lookup table (0 = not a 1-byte escape; explicit layout for C11/C++17/MSVC)
 static const uint8_t FJ_ESC_MAP[256] = {
-    ['"']  = '"',
-    ['\\'] = '\\',
-    ['/']  = '/',
-    ['b']  = '\b',
-    ['f']  = '\f',
-    ['n']  = '\n',
-    ['r']  = '\r',
-    ['t']  = '\t',
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,       /* 0x00..0x0F */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,       /* 0x10..0x1F */
+    0,0,'"',0, 0,0,0,0, 0,0,0,0, 0,0,0,'/',   /* 0x20..0x2F: '"', '/' */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,       /* 0x30..0x3F */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,       /* 0x40..0x4F */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, '\\',0,0,0,    /* 0x50..0x5F: '\\' */
+    0,0,'\b',0, 0,0,'\f',0, 0,0,0,0, 0,0,'\n',0, /* 0x60..0x6F: 'b', 'f', 'n' */
+    0,0,'\r',0, '\t',0,0,0, 0,0,0,0, 0,0,0,0, /* 0x70..0x7F: 'r', 't' */
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
 };
 
 static inline fj_status fj_fail(fj_scanner* s, fj_status err, const char* pos) {
@@ -217,7 +227,7 @@ static inline const char* fj_validate_utf8_char(const char* p, const char* end) 
 // Fast 4-byte word UTF-8 run validator (borrowed from yyjson's bitmask approach,
 // optimized for consecutive 3-byte CJK sequences on little-endian architectures).
 static inline const char* fj_validate_utf8_run(const char* p, const char* end, bool padded) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || defined(_WIN32)
     const uint32_t b2_mask = 0x0000C0E0u, b2_patt = 0x000080C0u, b2_requ = 0x0000001Eu;
     const uint32_t b3_mask = 0x00C0C0F0u, b3_patt = 0x008080E0u, b3_requ = 0x0000200Fu, b3_erro = 0x0000200Du;
     const uint32_t b4_mask = 0xC0C0C0F8u, b4_patt = 0x808080F0u, b4_requ = 0x00003007u;

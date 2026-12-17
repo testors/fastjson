@@ -23,6 +23,10 @@ static const double FJ_POW10_EXACT[23] = {
 static inline int32_t fj_clzll(uint64_t x) {
 #if defined(__GNUC__) || defined(__clang__)
     return __builtin_clzll(x);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+    unsigned long idx = 0;
+    _BitScanReverse64(&idx, x);
+    return (int32_t)(63u - idx);
 #else
     int32_t n = 0;
     if ((x & 0xFFFFFFFF00000000ULL) == 0) { n += 32; x <<= 32; }
@@ -40,6 +44,11 @@ static inline void fj_u64_mul128(uint64_t a, uint64_t b, uint64_t* hi, uint64_t*
     __uint128_t p = (__uint128_t)a * (__uint128_t)b;
     *hi = (uint64_t)(p >> 64);
     *lo = (uint64_t)p;
+#elif defined(_MSC_VER) && defined(_M_X64)
+    *lo = _umul128(a, b, hi);
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+    *lo = a * b;
+    *hi = __umulh(a, b);
 #else
     uint64_t a0 = (uint32_t)a, a1 = a >> 32;
     uint64_t b0 = (uint32_t)b, b1 = b >> 32;

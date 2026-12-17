@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -126,6 +129,15 @@ typedef struct {
 #define FJ_LIKELY(x)   __builtin_expect(!!(x), 1)
 #define FJ_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define FJ_CTZLL(x)    __builtin_ctzll(x)
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+#define FJ_LIKELY(x)   (x)
+#define FJ_UNLIKELY(x) (x)
+static inline int fj_ctzll_msvc_(uint64_t x) {
+    unsigned long idx = 0;
+    _BitScanForward64(&idx, x);
+    return (int)idx;
+}
+#define FJ_CTZLL(x) fj_ctzll_msvc_(x)
 #else
 #define FJ_LIKELY(x)   (x)
 #define FJ_UNLIKELY(x) (x)
@@ -139,19 +151,6 @@ static inline int fj_ctzll_fallback_(uint64_t x) {
 
 static inline bool fj_is_delim_(unsigned char c) {
     return c == ',' || c == ']' || c == '}' || c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 0;
-}
-
-// Borrow-free SWAR 4-ASCII-digit parser (little-endian): converts 4 digits in ~4 cycles
-static inline bool fj_parse_4digits_(const char* p, uint32_t* out) {
-    uint32_t v;
-    memcpy(&v, p, 4);
-    uint32_t chk = ((v & 0xF0F0F0F0u) ^ 0x30303030u) |
-                   (((v + 0x06060606u) & 0xF0F0F0F0u) ^ 0x30303030u);
-    if (chk != 0) return false;
-    uint32_t d = v - 0x30303030u;
-    uint32_t pair = (d & 0x00FF00FFu) * 10u + ((d >> 8) & 0x00FF00FFu);
-    *out = (pair & 0xFFFFu) * 100u + (pair >> 16);
-    return true;
 }
 
 // Borrow-free 64-bit GPR SWAR scanner for 8 bytes of a clean ASCII string:

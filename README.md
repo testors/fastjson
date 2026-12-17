@@ -10,10 +10,10 @@ Built around single-pass pointer scanning, zero-copy string slices, 1-pass in-pl
 - **2-Track Parsing (`FJ_MODE_FAST` / `FJ_MODE_STRICT`)**:
   - `FJ_MODE_STRICT`: Full RFC 8259 + UTF-8 + UTF-16 surrogate pair conformance (**318/318** on `nst/JSONTestSuite`: 95/95 `y_*`, 188/188 `n_*`, 0 UB/crashes on `i_*`; **1,000,000-case** differential fuzzing vs `yyjson` with 0 mismatches under ASan/UBSan).
   - `FJ_MODE_FAST`: Trusted-input fast path with 64B NEON+PMULL branchless container skipping (**28+ GB/s** on deep skips).
-- **Layer 0 Streaming I/O** ([include/fastjson_io.h](include/fastjson_io.h)): 64B zero-padded buffers (`fj_buf`), POSIX `mmap` loader (`fj_mmap`), and O(1)-memory streaming JSONL reader (`fj_jsonl_reader`).
+- **Layer 0 Streaming I/O** ([include/fastjson_io.h](include/fastjson_io.h)): 64B zero-padded buffers (`fj_buf_alloc_padded` / `fj_buf_read_stream`), OS-independent pull-stream JSONL reader (`fj_jsonl_open_stream` via `fj_read_fn` for custom archive/pack/HTTP backends + `fj_jsonl_open_memory`), plus optional POSIX file/`mmap` helpers (excludable via `-DFJ_NO_POSIX_IO` or on Windows).
 - **Layer 2 Zero-Overhead Path & 1-Pass Projection** ([include/fastjson_path.h](include/fastjson_path.h)): Stack-allocated compiled paths (`a.b[0].c` and RFC 6901 `/a/b/0/c`) and static prefix-trie 1-pass multi-field extractor (`fj_proj`).
 - **Layer 3 CLI (`fj`)** ([cli/fj_main.c](cli/fj_main.c)): `get`, `extract` (TSV/CSV + `--where` + `--jsonl`), `validate`, `stats`, and `bench`.
-- **Portable C11 + C++17 Compatible**: Pure portable C11 public headers (tested with `-DFJ_NO_SIMD` and `c++ -std=c++17 -Wall -Wextra -Werror`).
+- **Portable C11 + C++17 + MSVC Ready**: Pure portable C11 public headers (tested with `-DFJ_NO_SIMD -DFJ_NO_POSIX_IO` and `c++ -std=c++17 -Wall -Wextra -Werror`).
 
 ---
 

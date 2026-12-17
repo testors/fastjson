@@ -1,4 +1,9 @@
+#if !defined(_WIN32) && !defined(FJ_NO_POSIX_IO)
 #define _POSIX_C_SOURCE 200809L
+#define FJ_TEST_POSIX 1
+#else
+#define FJ_TEST_POSIX 0
+#endif
 
 #include "fastjson.h"
 #include "fastjson_io.h"
@@ -7,7 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if FJ_TEST_POSIX
 #include <unistd.h>
+#endif
 
 #define ASSERT_TRUE(cond) do { \
     if (!(cond)) { \
@@ -25,6 +32,7 @@
     } \
 } while (0)
 
+#if FJ_TEST_POSIX
 static void write_tmp_file(char* tmpl, const char* content, size_t len) {
     int fd = mkstemp(tmpl);
     ASSERT_TRUE(fd >= 0);
@@ -196,6 +204,120 @@ static void test_jsonl_streaming(void) {
     fj_jsonl_close(&r);
     unlink(path);
 }
+#endif // FJ_TEST_POSIX
+
+typedef struct {
+    const char* data;
+    size_t      len;
+    size_t      offset;
+    size_t      max_chunk;
+    size_t      read_calls;
+    bool        inject_error;
+    bool        inject_oversize;
+    bool        closed;
+} FakePackRangeStream;
+
+static ptrdiff_t fake_pack_read_cb(void* ctx, void* dst, size_t cap) {
+    FakePackRangeStream* st = (FakePackRangeStream*)ctx;
+    st->read_calls++;
+    if (st->inject_error) return -1;
+    if (st->inject_oversize) return (ptrdiff_t)(cap + 1u);
+    if (st->offset >= st->len) return 0;
+
+    size_t rem = st->len - st->offset;
+    size_t n = rem < cap ? rem : cap;
+    if (st->max_chunk > 0 && n > st->max_chunk) n = st->max_chunk;
+    memcpy(dst, st->data + st->offset, n);
+    st->offset += n;
+    return (ptrdiff_t)n;
+}
+
+static void fake_pack_close_cb(void* ctx) {
+    FakePackRangeStream* st = (FakePackRangeStream*)ctx;
+    st->closed = true;
+}
+
+static void test_os_independent_streams(void) {
+    // 1. fj_buf_alloc_padded + direct load + fj_buf_set_len (simulates pack::Reader::read)
+    const char* payload = "{\"asset\":\"hero\",\"hp\":1250,\"tag\":\"a\\nb\"}";
+    size_t plen = strlen(payload);
+    fj_buf buf;
+    ASSERT_TRUE(fj_buf_alloc_padded(plen + 16u, &buf) == FJ_OK);
+    memcpy(buf.data, payload, plen);
+    fj_buf_set_len(&buf, plen);
+    ASSERT_EQ_U64(buf.len, plen);
+    for (size_t i = 0; i < FJ_PADDING; i++) {
+        ASSERT_TRUE(buf.data[buf.len + i] == '\0');
+    }
+    fj_scanner s;
+    fj_buf_init_scanner(&s, &buf, FJ_MODE_STRICT);
+    ASSERT_TRUE(fj_find_path(&s, "tag") == FJ_OK);
+    fj_str tag;
+    ASSERT_TRUE(fj_get_str_inplace(&s, &tag) == FJ_OK);
+    ASSERT_TRUE(fj_str_eq_lit(tag, "a\nb"));
+    fj_buf_free(&buf);
+
+    // 2. fj_buf_read_stream over chunked pull stream + error handling
+    FakePackRangeStream bs = {payload, plen, 0, 7, 0, false, false, false};
+    ASSERT_TRUE(fj_buf_read_stream(fake_pack_read_cb, &bs, 0, &buf) == FJ_OK);
+    ASSERT_EQ_U64(buf.len, plen);
+    ASSERT_TRUE(memcmp(buf.data, payload, plen) == 0);
+    ASSERT_TRUE(bs.read_calls > 3);
+    fj_buf_free(&buf);
+
+    FakePackRangeStream bad_err = {payload, plen, 0, 7, 0, true, false, false};
+    ASSERT_TRUE(fj_buf_read_stream(fake_pack_read_cb, &bad_err, 0, &buf) == FJ_ERR_IO);
+    FakePackRangeStream bad_ov = {payload, plen, 0, 7, 0, false, true, false};
+    ASSERT_TRUE(fj_buf_read_stream(fake_pack_read_cb, &bad_ov, 0, &buf) == FJ_ERR_IO);
+
+    // 3. fj_jsonl_open_stream: chunked read_range + early exit stops reading remaining chunks + close_fn
+    char big_jsonl[4096];
+    size_t jlen = 0;
+    for (int i = 0; i < 60; i++) {
+        int n = snprintf(big_jsonl + jlen, sizeof(big_jsonl) - jlen,
+                         "{\"id\":%d,\"payload\":\"item_%04d_padding_data\"}\n", i, i);
+        ASSERT_TRUE(n > 0 && jlen + (size_t)n < sizeof(big_jsonl));
+        jlen += (size_t)n;
+    }
+
+    FakePackRangeStream ps = {big_jsonl, jlen, 0, 128, 0, false, false, false};
+    fj_jsonl_reader r;
+    ASSERT_TRUE(fj_jsonl_open_stream(fake_pack_read_cb, fake_pack_close_cb, &ps, 128, 4096, &r) == FJ_OK);
+
+    // Verify self-pointer-free relocatability (e.g. C++ std::move)
+    fj_jsonl_reader moved = r;
+    memset(&r, 0, sizeof(r));
+
+    fj_jsonl_line line;
+    for (int i = 0; i < 3; i++) {
+        ASSERT_TRUE(fj_jsonl_next(&moved, &line) == FJ_OK);
+        fj_jsonl_init_scanner(&s, &line, FJ_MODE_STRICT);
+        ASSERT_TRUE(fj_find_path(&s, "id") == FJ_OK);
+        int64_t id = -1;
+        ASSERT_TRUE(fj_get_i64(&s, &id) == FJ_OK && id == i);
+    }
+    // Early exit: should NOT have read the entire 60-line stream!
+    ASSERT_TRUE(ps.offset < jlen);
+    ASSERT_TRUE(!ps.closed);
+    fj_jsonl_close(&moved);
+    ASSERT_TRUE(ps.closed);
+
+    // 4. fj_jsonl_open_memory (CRLF, blank lines, no trailing newline, growth, relocatability)
+    const char* mem_jsonl = "{\"k\":1}\r\n\n  \t \r\n{\"k\":2}\n{\"k\":3}";
+    ASSERT_TRUE(fj_jsonl_open_memory(mem_jsonl, strlen(mem_jsonl), 64, 1024, &r) == FJ_OK);
+    moved = r;
+    int64_t sum = 0;
+    fj_status st;
+    while ((st = fj_jsonl_next(&moved, &line)) == FJ_OK) {
+        fj_jsonl_init_scanner(&s, &line, FJ_MODE_FAST);
+        ASSERT_TRUE(fj_find_path(&s, "k") == FJ_OK);
+        int64_t v = 0;
+        ASSERT_TRUE(fj_get_i64(&s, &v) == FJ_OK);
+        sum += v;
+    }
+    ASSERT_TRUE(st == FJ_END && sum == 6);
+    fj_jsonl_close(&moved);
+}
 
 static void test_proj_one_pass(fj_mode mode) {
     const char* doc =
@@ -311,8 +433,11 @@ static void test_proj_one_pass(fj_mode mode) {
 }
 
 int main(void) {
+#if FJ_TEST_POSIX
     test_buf_and_mmap();
     test_jsonl_streaming();
+#endif
+    test_os_independent_streams();
     test_proj_one_pass(FJ_MODE_FAST);
     test_proj_one_pass(FJ_MODE_STRICT);
     printf("All Phase 2 (Layer 0 IO + Layer 2 fj_proj) unit tests passed!\n");

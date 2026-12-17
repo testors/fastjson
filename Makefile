@@ -19,6 +19,7 @@ TEST_P2_BIN := $(BUILD_DIR)/test_phase2
 TEST_P2_SAN_BIN := $(BUILD_DIR)/test_phase2_san
 TEST_CONF_BIN := $(BUILD_DIR)/test_conformance_san
 TEST_PORTABLE_CORE_BIN := $(BUILD_DIR)/test_core_nosimd_san
+TEST_PORTABLE_P2_BIN := $(BUILD_DIR)/test_phase2_noposix_san
 TEST_PORTABLE_CONF_BIN := $(BUILD_DIR)/test_conformance_nosimd_san
 TEST_CPP_BIN := $(BUILD_DIR)/test_cpp_headers
 TEST_FUZZ_BIN := $(BUILD_DIR)/test_fuzz_diff_san
@@ -147,11 +148,14 @@ test-san: $(FJ_SRCS) $(FJ_HDRS) tests/test_core.c tests/test_phase2.c | $(BUILD_
 		-Iinclude tests/test_phase2.c $(FJ_SRCS) -o $(TEST_P2_SAN_BIN)
 	./$(TEST_P2_SAN_BIN)
 
-test-portable: $(FJ_SRCS) $(FJ_HDRS) tests/test_core.c tests/test_conformance.c | $(BUILD_DIR)
-	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -DFJ_NO_SIMD -fsanitize=address,undefined -fno-omit-frame-pointer \
+test-portable: $(FJ_SRCS) $(FJ_HDRS) tests/test_core.c tests/test_phase2.c tests/test_conformance.c | $(BUILD_DIR)
+	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -DFJ_NO_SIMD -DFJ_NO_POSIX_IO -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-Iinclude tests/test_core.c $(FJ_SRCS) -lm -o $(TEST_PORTABLE_CORE_BIN)
 	./$(TEST_PORTABLE_CORE_BIN)
-	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -DFJ_NO_SIMD -fsanitize=address,undefined -fno-omit-frame-pointer \
+	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -DFJ_NO_SIMD -DFJ_NO_POSIX_IO -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-Iinclude tests/test_phase2.c $(FJ_SRCS) -o $(TEST_PORTABLE_P2_BIN)
+	./$(TEST_PORTABLE_P2_BIN)
+	$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -DFJ_NO_SIMD -DFJ_NO_POSIX_IO -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-Iinclude tests/test_conformance.c $(FJ_SRCS) -o $(TEST_PORTABLE_CONF_BIN)
 	python3 tests/run_json_test_suite.py --bin $(TEST_PORTABLE_CONF_BIN)
 
